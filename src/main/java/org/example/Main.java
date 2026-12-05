@@ -24,7 +24,10 @@ public class Main {
     public static void main(String[] args) throws IOException {
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
         UrlRepository repository = new UrlRepository();
+        CachedUrlRepository cachedUrlRepository = new CachedUrlRepository(repository);
         HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 256);
+        System.setProperty("sun.net.httpserver.idleInterval", "120");
+        server.setExecutor(Executors.newFixedThreadPool(32));
 
         // Endpoint 1: Create short URL -> POST /api/v1/urls
         server.createContext("/api/v1/urls", exchange -> {
@@ -42,7 +45,7 @@ public class Main {
             }
 
             try {
-                String shortCode = repository.save(longUrl);
+                String shortCode = cachedUrlRepository.save(longUrl);
                 String json = String.format("{\"shortCode\":\"%s\",\"shortUrl\":\"%s%s\"}",
                         shortCode, BASE_URL, shortCode);
                 sendJson(exchange, 201, json);
@@ -67,7 +70,7 @@ public class Main {
 
             String shortCode = path.substring(1); // strip leading '/'
             try {
-                Optional<String> longUrl = repository.findLongUrl(shortCode);
+                Optional<String> longUrl = cachedUrlRepository.findLongUrl(shortCode);
                 if (longUrl.isPresent()) {
                     exchange.getResponseHeaders().set("Location", longUrl.get());
                     exchange.sendResponseHeaders(302, -1); // 302 Found, no body
