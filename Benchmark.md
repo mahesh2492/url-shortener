@@ -52,3 +52,19 @@
 1. **99.999% Database Read Offload:** Redis (`JedisPool`, `maxmemory 128mb`, `allkeys-lru`, negative caching with `"__NULL__"` sentinel) absorbed 85,302 out of 85,303 redirect lookups, freeing PostgreSQL exclusively for writes and cold cache misses.
 2. **Amdahl's Law & Local Environment Ceiling:** Eliminating a sub-millisecond PostgreSQL index lookup did not increase single-box throughput beyond ~4,000 req/s because total latency is dominated by Windows Docker Desktop WSL2 port-forwarding (`localhost:6379` / `5432`), single-selector `com.sun.net.httpserver.HttpServer`, and single-machine CPU sharing between k6, JVM, and Docker.
 3. **Thread Pool Sizing (`32` vs `64`):** Doubling worker threads from 32 to 64 degraded throughput by 23% (`3,871` $\rightarrow$ `2,987 req/s`) due to OS thread context-switching overhead on local CPU cores.
+
+## Phase 4: Two-Tier Hybrid Cache (L1 Caffeine + L2 Redis)
+
+### Summary Comparison (150 VUs, 35s, 90% Read / 10% Write)
+
+| Metric | Phase 1 (Baseline) | Phase 2 (HikariCP) | Phase 3 (L2 Redis) | Phase 4 (L1 Caffeine + L2 Redis) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Throughput** | ~61 req/s | 4,197.93 req/s | 3,871.43 req/s | **9,009.34 req/s** |
+| **Error Rate** | 81.80% | 0.00% | 0.00% | **0.00%** |
+| **Avg Latency** | 533.75 ms | 14.31 ms | 15.41 ms | **6.01 ms** |
+| **Median (`p50`)** | 363.09 ms | 13.04 ms | 14.32 ms | **3.40 ms** |
+| **Tail (`p95`)** | 1,420.00 ms | 32.00 ms | 36.43 ms | **18.90 ms** |
+
+### Architecture & Trade-Offs
+* **L1 Caffeine (`maximumSize=10,000`, `expireAfterWrite=60s`):** Serves hot redirects from JVM heap memory in nanoseconds, eliminating Docker Desktop Windows NAT round-trips (~8,108 reads/s).
+* **L2 Redis (`JedisPool`, `3600s` TTL + `60s` negative cache):** Protects PostgreSQL across restarts and multi-instance deployments while bounding L1 staleness to 60 seconds.
