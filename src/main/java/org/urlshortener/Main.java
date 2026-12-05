@@ -1,9 +1,10 @@
-package org.example;
+package org.urlshortener;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -11,23 +12,42 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.Optional;
 import java.util.TimeZone;
-import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class Main {
-    private static final int PORT = 8080;
-    private static final String BASE_URL = "http://localhost:" + PORT + "/";
+    private static final int MAX_BODY_BYTES = 8192;
     private static final Pattern LONG_URL_PATTERN = Pattern.compile("\"longUrl\"\\s*:\\s*\"([^\"]+)\"");
 
     public static void main(String[] args) throws IOException {
-        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
-        UrlRepository repository = new UrlRepository();
-        CachedUrlRepository cachedUrlRepository = new CachedUrlRepository(repository);
-        HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 256);
+        // Must be set before HttpServer loads its static ServerConfig
         System.setProperty("sun.net.httpserver.idleInterval", "120");
-        server.setExecutor(Executors.newFixedThreadPool(32));
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+
+        AppConfig config = AppConfig.fromEnv();
+        String baseUrl = config.baseUrl().endsWith("/") ? config.baseUrl() : config.baseUrl() + "/";
+
+        UrlRepository repository = new UrlRepository(config);
+        CachedUrlRepository cachedUrlRepository = new CachedUrlRepository(repository, config);
+
+        ExecutorService executor = Executors.newFixedThreadPool(config.workerThreads());
+        HttpServer server = HttpServer.create(
+                new InetSocketAddress(config.serverPort()),
+                config.socketBacklog()
+        );
+        server.setExecutor(executor);
+
+        // Endpoint 0: Liveness health check -> GET /health
+        server.createContext("/health", exchange -> {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method not allowed\"}");
+                return;
+            }
+            sendJson(exchange, 200, "{\"status\":\"UP\"}");
+        });
 
         // Endpoint 1: Create short URL -> POST /api/v1/urls
         server.createContext("/api/v1/urls", exchange -> {
@@ -36,7 +56,13 @@ public class Main {
                 return;
             }
 
-            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            byte[] rawBody = readBoundedBody(exchange.getRequestBody(), MAX_BODY_BYTES);
+            if (rawBody == null) {
+                sendJson(exchange, 413, "{\"error\":\"Payload too large\"}");
+                return;
+            }
+
+            String body = new String(rawBody, StandardCharsets.UTF_8);
             String longUrl = extractLongUrl(body);
 
             if (!isValidHttpUrl(longUrl)) {
@@ -47,7 +73,7 @@ public class Main {
             try {
                 String shortCode = cachedUrlRepository.save(longUrl);
                 String json = String.format("{\"shortCode\":\"%s\",\"shortUrl\":\"%s%s\"}",
-                        shortCode, BASE_URL, shortCode);
+                        shortCode, baseUrl, shortCode);
                 sendJson(exchange, 201, json);
             } catch (SQLException e) {
                 e.printStackTrace();
@@ -84,10 +110,31 @@ public class Main {
             }
         });
 
-        // Note: null executor uses the single server thread (intentional bottleneck for Phase 2!)
-        server.setExecutor(Executors.newFixedThreadPool(32));
+        // Graceful shutdown hook for SIGTERM / Ctrl+C
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("Shutting down URL Shortener gracefully...");
+            server.stop(2); // Wait up to 2s for in-flight HTTP exchanges to finish
+            executor.shutdown();
+            try {
+                if (!executor.awaitTermination(3, TimeUnit.SECONDS)) {
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+            cachedUrlRepository.close();
+            repository.close();
+            System.out.println("Shutdown complete.");
+        }, "shutdown-hook"));
+
         server.start();
-        System.out.println("URL Shortener running on " + BASE_URL);
+        System.out.println("URL Shortener running on " + baseUrl);
+    }
+
+    private static byte[] readBoundedBody(InputStream is, int maxBytes) throws IOException {
+        byte[] chunk = is.readNBytes(maxBytes + 1);
+        return chunk.length > maxBytes ? null : chunk;
     }
 
     private static String extractLongUrl(String body) {

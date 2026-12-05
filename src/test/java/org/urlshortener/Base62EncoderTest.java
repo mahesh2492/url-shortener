@@ -1,4 +1,4 @@
-package org.example;
+package org.urlshortener;
 
 import org.junit.jupiter.api.Test;
 import java.util.HashSet;

@@ -1,4 +1,4 @@
-package org.example;
+package org.urlshortener;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -10,34 +10,36 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Optional;
 
-public class CachedUrlRepository {
+public class CachedUrlRepository implements AutoCloseable {
     private static final String KEY_PREFIX = "url:";
     private static final String NULL_SENTINEL = "__NULL__";
-    private static final long POSITIVE_TTL_SECONDS = 3600; // L2 Redis TTL: 1 hour
-    private static final long NEGATIVE_TTL_SECONDS = 60;   // L2 Redis negative TTL: 60s
 
     private final UrlRepository delegate;
     private final JedisPool jedisPool;
     private final Cache<String, String> l1Cache;
+    private final long positiveTtlSeconds;
+    private final long negativeTtlSeconds;
 
-    public CachedUrlRepository(UrlRepository delegate) {
+    public CachedUrlRepository(UrlRepository delegate, AppConfig config) {
         this.delegate = delegate;
+        this.positiveTtlSeconds = config.redisPositiveTtlSeconds();
+        this.negativeTtlSeconds = config.redisNegativeTtlSeconds();
 
         // L1: Ultra-fast in-process JVM heap cache for hot links (zero network I/O)
         this.l1Cache = Caffeine.newBuilder()
-                .maximumSize(10_000)
-                .expireAfterWrite(Duration.ofSeconds(60))
+                .maximumSize(config.l1MaxSize())
+                .expireAfterWrite(Duration.ofSeconds(config.l1TtlSeconds()))
                 .build();
 
         // L2: Shared distributed Redis cache
         JedisPoolConfig poolConfig = new JedisPoolConfig();
-        poolConfig.setMaxTotal(32);
-        poolConfig.setMaxIdle(16);
-        poolConfig.setMinIdle(8);
+        poolConfig.setMaxTotal(config.redisPoolMaxTotal());
+        poolConfig.setMaxIdle(Math.max(1, config.redisPoolMaxTotal() / 2));
+        poolConfig.setMinIdle(Math.min(8, Math.max(1, config.redisPoolMaxTotal() / 4)));
         poolConfig.setMaxWait(Duration.ofMillis(500));
         poolConfig.setJmxEnabled(false);
 
-        this.jedisPool = new JedisPool(poolConfig, "localhost", 6379, 1000);
+        this.jedisPool = new JedisPool(poolConfig, config.redisHost(), config.redisPort(), 1000);
     }
 
     public String save(String longUrl) throws SQLException {
@@ -70,12 +72,19 @@ public class CachedUrlRepository {
         // Populate both L1 and L2
         l1Cache.put(shortCode, valueToCache);
         try (Jedis jedis = jedisPool.getResource()) {
-            long ttl = fromDb.isPresent() ? POSITIVE_TTL_SECONDS : NEGATIVE_TTL_SECONDS;
+            long ttl = fromDb.isPresent() ? positiveTtlSeconds : negativeTtlSeconds;
             jedis.setex(cacheKey, ttl, valueToCache);
         } catch (Exception e) {
             System.err.println("Redis populate failed (non-fatal): " + e.getMessage());
         }
 
         return fromDb;
+    }
+
+    @Override
+    public void close() {
+        if (jedisPool != null && !jedisPool.isClosed()) {
+            jedisPool.close();
+        }
     }
 }

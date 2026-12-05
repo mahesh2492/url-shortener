@@ -1,36 +1,31 @@
-package org.example;
+package org.urlshortener;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Optional;
 
-public class UrlRepository {
+public class UrlRepository implements AutoCloseable {
     private final HikariDataSource dataSource;
-    private static final String DB_URL = "jdbc:postgresql://localhost:5432/shortener";
-    private static final String DB_USER = "postgres";
-    private static final String DB_PASS = "postgres";
 
-    public UrlRepository() {
+    protected UrlRepository() {
+        this.dataSource = null;
+    }
+    public UrlRepository(AppConfig appConfig) {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(DB_URL);
-        config.setUsername(DB_USER);
-        config.setPassword(DB_PASS);
-        config.setMaximumPoolSize(20);
-        config.setMinimumIdle(5);
+        config.setJdbcUrl(appConfig.dbUrl());
+        config.setUsername(appConfig.dbUser());
+        config.setPassword(appConfig.dbPassword());
+        config.setMaximumPoolSize(appConfig.dbPoolMaxSize());
+        config.setMinimumIdle(Math.min(5, appConfig.dbPoolMaxSize()));
         config.setConnectionTimeout(3000);
         config.addDataSourceProperty("options", "-c timezone=Asia/Kolkata");
         this.dataSource = new HikariDataSource(config);
     }
-
-    /*private Connection getConnection() throws SQLException {
-        return DriverManager.getConnection(DB_URL, DB_USER, DB_PASS);
-    }*/
 
     public String save(String longUrl) throws SQLException {
         String nextIdSql = "SELECT nextval('url_id_seq')";
@@ -69,6 +64,13 @@ public class UrlRepository {
                 }
                 return Optional.empty();
             }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (dataSource != null && !dataSource.isClosed()) {
+            dataSource.close();
         }
     }
 }
