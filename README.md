@@ -36,3 +36,66 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         │     • Pool size: 20 | PostgreSQL 16          │
                         │     • Base62 encoding over DB sequence       │
                         └──────────────────────────────────────────────┘
+```
+
+## How to Run & Use (Step-by-Step)
+
+### Prerequisites
+* **Java 17+** & **Maven 3.8+**
+* **Docker & Docker Compose**
+* **[k6](https://k6.io/)** *(optional, for running load tests)*
+
+
+### Step 1: Clone the Repository
+```bash
+git clone [https://github.com/mahesh2492/url-shortener.git](https://github.com/mahesh2492/url-shortener.git)
+cd url-shortener
+```
+
+### Step 2: Start PostgreSQL & Redis
+```bash
+docker compose up -d
+```
+
+### Step 3: Run the Unit Tests
+```bash
+mvn test
+```
+
+### Step 4: Start the Server
+```bash
+mvn clean compile exec:java -Dexec.mainClass="org.urlshortener.Main"
+```
+The server starts on http://localhost:8080 by default.
+
+### Step 5: Shorten & Redirect URLs
+
+1. **Health Check**
+```bash 
+curl -i http://localhost:8080/health
+```
+2. **Create a Short URL**
+```bash
+curl -i -X POST http://localhost:8080/api/v1/urls \
+  -H "Content-Type: application/json" \
+  -d '{"longUrl":"[https://www.google.com/search?q=system+design](https://www.google.com/search?q=system+design)"}'
+
+Expected Response:
+
+{
+  "shortCode": "6LAzf",
+  "shortUrl": "http://localhost:8080/6LAzf"
+}
+```
+
+3. **Test the Redirect**
+```bash
+curl -i http://localhost:8080/6LAzf
+
+Response (302 Temporary Redirect):
+```
+
+### Step 6: Run Load Tests
+```bash
+k6 run load-test.js
+```
