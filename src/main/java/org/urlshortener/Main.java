@@ -35,8 +35,7 @@ public class Main {
 
         ExecutorService executor = Executors.newFixedThreadPool(config.workerThreads());
         HttpServer server = HttpServer.create(
-                new InetSocketAddress(config.serverPort()),
-                config.socketBacklog()
+                new InetSocketAddress(config.serverPort()), config.socketBacklog()
         );
         server.setExecutor(executor);
 
@@ -46,7 +45,7 @@ public class Main {
                 sendJson(exchange, 405, "{\"error\":\"Method not allowed\"}");
                 return;
             }
-            sendJson(exchange, 200, "{\"status\":\"UP\"}");
+            sendJson(exchange, 200, "{\"status\":\"Healthy\"}");
         });
 
         // Endpoint 1: Create short URL -> POST /api/v1/urls

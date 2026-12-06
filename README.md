@@ -88,14 +88,25 @@ Expected Response:
 }
 ```
 
-3. **Test the Redirect**
+#### 3. Test the Redirect
 ```bash
 curl -i http://localhost:8080/6LAzf
+```
 
-Response (302 Temporary Redirect):
+**Response (`302 Temporary Redirect`):**
+```http
+HTTP/1.1 302 Temporary Redirect
+Location: [https://www.google.com/search?q=system+design](https://www.google.com/search?q=system+design)
 ```
 
 ### Step 6: Run Load Tests
+With the server running on port `8080`:
 ```bash
 k6 run load-test.js
 ```
+
+---
+
+## Documentation & Deep Dives
+* Detailed load test diagnostics: [`BENCHMARKS.md`](./BENCHMARKS.md)
+* Why HikariCP, Redis, and Caffeine were chosen: [`ARCHITECTURE_DECISIONS.md`](./ARCHITECTURE_DECISIONS.md)
