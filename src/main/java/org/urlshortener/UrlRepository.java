@@ -9,12 +9,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Optional;
 
-public class UrlRepository implements AutoCloseable {
+public class UrlRepository implements UrlStore {
     private final HikariDataSource dataSource;
 
-    protected UrlRepository() {
-        this.dataSource = null;
-    }
     public UrlRepository(AppConfig appConfig) {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(appConfig.dbUrl());
@@ -23,10 +20,11 @@ public class UrlRepository implements AutoCloseable {
         config.setMaximumPoolSize(appConfig.dbPoolMaxSize());
         config.setMinimumIdle(Math.min(5, appConfig.dbPoolMaxSize()));
         config.setConnectionTimeout(3000);
-        config.addDataSourceProperty("options", "-c timezone=Asia/Kolkata");
+        config.addDataSourceProperty("options", "-c TimeZone=UTC");
         this.dataSource = new HikariDataSource(config);
     }
 
+    @Override
     public String save(String longUrl) throws SQLException {
         String nextIdSql = "SELECT nextval('url_id_seq')";
         String insertSql = "INSERT INTO urls (id, short_code, long_url) VALUES (?, ?, ?)";
@@ -35,7 +33,9 @@ public class UrlRepository implements AutoCloseable {
             long id;
             try (PreparedStatement idStmt = conn.prepareStatement(nextIdSql);
                  ResultSet rs = idStmt.executeQuery()) {
-                rs.next();
+                if (!rs.next()) {
+                    throw new SQLException("Failed to fetch next sequence value from url_id_seq");
+                }
                 id = rs.getLong(1);
             }
 
@@ -52,6 +52,7 @@ public class UrlRepository implements AutoCloseable {
         }
     }
 
+    @Override
     public Optional<String> findLongUrl(String shortCode) throws SQLException {
         String selectSql = "SELECT long_url FROM urls WHERE short_code = ?";
 

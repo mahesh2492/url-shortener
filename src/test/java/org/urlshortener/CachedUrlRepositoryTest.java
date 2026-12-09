@@ -3,6 +3,8 @@ package org.urlshortener;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -10,54 +12,77 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CachedUrlRepositoryTest {
 
-    private static class StubUrlRepository extends UrlRepository {
-        final AtomicInteger dbLookups = new AtomicInteger(0);
-        private final String stubbedUrl;
+    static class InMemoryUrlStore implements UrlStore {
+        final Map<String, String> storage = new HashMap<>();
+        final AtomicInteger findCalls = new AtomicInteger(0);
+        long nextId = 100_000_000L;
 
-        StubUrlRepository(String stubbedUrl) {
-            super();
-            this.stubbedUrl = stubbedUrl;
+        @Override
+        public String save(String longUrl) {
+            String code = Base62Encoder.encode(nextId++);
+            storage.put(code, longUrl);
+            return code;
         }
 
         @Override
         public Optional<String> findLongUrl(String shortCode) {
-            dbLookups.incrementAndGet();
-            return Optional.ofNullable(stubbedUrl);
+            findCalls.incrementAndGet();
+            return Optional.ofNullable(storage.get(shortCode));
         }
+
+        @Override
+        public void close() {}
     }
 
-    private AppConfig unreachableRedisConfig() {
+    private AppConfig testConfigWithUnreachableRedis() {
         return new AppConfig(
-                8080, 32, 256, "http://localhost:8080",
+                8080, 4, 64, "http://localhost:8080",
                 "jdbc:postgresql://localhost:5432/shortener", "postgres", "postgres", 5,
-                "127.0.0.1", 6399, // Unused port to simulate Redis outage
-                8, 3600L, 60L, 10_000L, 60L
+                "127.0.0.1", 6399, 4, 3600, 60, 1000, 60
         );
     }
 
     @Test
-    void fallsBackToPostgresWhenRedisIsDownAndCachesInL1() throws SQLException {
-        StubUrlRepository stubDb = new StubUrlRepository("https://www.google.com/search?q=system+design");
+    void servesSubsequentReadsFromL1CacheEvenWhenRedisIsDown() throws SQLException {
+        InMemoryUrlStore store = new InMemoryUrlStore();
+        store.storage.put("abc12", "https://example.com");
 
-        try (stubDb; CachedUrlRepository repo = new CachedUrlRepository(stubDb, unreachableRedisConfig())) {
-            Optional<String> first = repo.findLongUrl("6LAze");
-            Optional<String> second = repo.findLongUrl("6LAze");
-
-            assertEquals(Optional.of("https://www.google.com/search?q=system+design"), first);
-            assertEquals(first, second);
-            assertEquals(1, stubDb.dbLookups.get());
+        try (CachedUrlRepository repo = new CachedUrlRepository(store, testConfigWithUnreachableRedis())) {
+            assertEquals(Optional.of("https://example.com"), repo.findLongUrl("abc12"));
+            assertEquals(Optional.of("https://example.com"), repo.findLongUrl("abc12"));
+            assertEquals(1, store.findCalls.get(), "Second lookup should hit L1 cache");
         }
     }
 
     @Test
-    void cachesNegativeLookupsInL1ToPreventDbPenetration() throws SQLException {
-        StubUrlRepository stubDb = new StubUrlRepository(null);
+    void saveWritesThroughToL1AndClearsPriorNegativeCache() throws SQLException {
+        InMemoryUrlStore store = new InMemoryUrlStore();
 
-        try (stubDb; CachedUrlRepository repo = new CachedUrlRepository(stubDb, unreachableRedisConfig())) {
-            assertTrue(repo.findLongUrl("missing").isEmpty());
-            assertTrue(repo.findLongUrl("missing").isEmpty());
+        try (CachedUrlRepository repo = new CachedUrlRepository(store, testConfigWithUnreachableRedis())) {
+            String expectedNextCode = Base62Encoder.encode(100_000_000L);
 
-            assertEquals(1, stubDb.dbLookups.get());
+            assertEquals(Optional.empty(), repo.findLongUrl(expectedNextCode));
+            assertEquals(1, store.findCalls.get());
+
+            String savedCode = repo.save("https://example.org/new");
+            assertEquals(expectedNextCode, savedCode);
+
+            assertEquals(Optional.of("https://example.org/new"), repo.findLongUrl(savedCode));
+            assertEquals(1, store.findCalls.get(), "Write-through save() should serve from L1 without extra DB query");
         }
+    }
+
+    @Test
+    void validatesShortCodesAndHttpUrls() {
+        assertTrue(Main.isValidShortCode("6LAze"));
+        assertTrue(Main.isValidShortCode("aB901234567"));
+        assertFalse(Main.isValidShortCode("favicon.ico"));
+        assertFalse(Main.isValidShortCode("tooLongCode123"));
+        assertFalse(Main.isValidShortCode("../etc/passwd"));
+
+        assertTrue(Main.isValidHttpUrl("https://example.com/path?a=1&b=2"));
+        assertFalse(Main.isValidHttpUrl("javascript:alert(1)"));
+        assertFalse(Main.isValidHttpUrl("file:///etc/passwd"));
+        assertFalse(Main.isValidHttpUrl("not-a-url"));
     }
 }
