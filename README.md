@@ -10,6 +10,8 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         ┌──────────────────────────────────────────────┐
                         │           Java HTTP Server (JDK)             │
   Client / k6 ─────────▶│   Fixed Thread Pool (32) + Backlog (256)     │
+                        │   • Jackson JSON parsing + 8KB body cap      │
+                        │   • Short-code regex guard (^[0-9a-zA-Z]{1,11}$) │
                         └──────────────────────┬───────────────────────┘
                                                │
                                                ▼
@@ -17,7 +19,8 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         │        CachedUrlRepository (Decorator)       │
                         │                                              │
                         │  1. L1 Cache: Caffeine (In-Process Heap)     │
-                        │     • Max 10,000 entries | 60s TTL           │
+                        │     • Max 10,000 entries | 60s positive TTL  │
+                        │     • 5s negative TTL + write-through save   │
                         │     • Serves hot reads in ~50ns (0 network)  │
                         └──────────────────────┬───────────────────────┘
                                                │ L1 Miss
@@ -25,16 +28,16 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         ┌──────────────────────────────────────────────┐
                         │  2. L2 Cache: Redis 7 (JedisPool, max=32)    │
                         │     • 128MB maxmemory | allkeys-lru          │
-                        │     • Positive TTL: 3600s                    │
-                        │     • Negative TTL: 60s ("__NULL__" guard)   │
-                        │     • Graceful fallback on Redis outage      │
+                        │     • Positive TTL: 3600s | Negative: 60s    │
+                        │     • Circuit breaker (trips after 3 errors  │
+                        │       for 10s, 150ms fast-fail timeout)      │
                         └──────────────────────┬───────────────────────┘
                                                │ L2 Miss / Write
                                                ▼
                         ┌──────────────────────────────────────────────┐
                         │  3. Persistence: UrlRepository (HikariCP)    │
-                        │     • Pool size: 20 | PostgreSQL 16          │
-                        │     • Base62 encoding over DB sequence       │
+                        │     • Pool size: 20 | PostgreSQL 16 (UTC)    │
+                        │     • 3-round Feistel + Base62 encoding      │
                         └──────────────────────────────────────────────┘
 ```
 
@@ -80,20 +83,21 @@ curl -i -X POST http://localhost:8080/api/v1/urls \
   -H "Content-Type: application/json" \
   -d '{"longUrl":"[https://www.google.com/search?q=system+design](https://www.google.com/search?q=system+design)"}'
 
-Expected Response:
+Expected Response (201 Created):
 
 {
-  "shortCode": "6LAzf",
-  "shortUrl": "http://localhost:8080/6LAzf"
+  "shortCode": "124Rvhk129I",
+  "shortUrl": "http://localhost:8080/124Rvhk129I"
 }
 ```
 
 #### 3. Test the Redirect
 ```bash
-curl -i http://localhost:8080/6LAzf
+curl -i http://localhost:8080/124Rvhk129I
 ```
 
-**Response (`302 Temporary Redirect`):**
+**Expected Response** (302 Found):
+
 ```http
 HTTP/1.1 302 Temporary Redirect
 Location: [https://www.google.com/search?q=system+design](https://www.google.com/search?q=system+design)
