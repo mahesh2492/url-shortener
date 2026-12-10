@@ -38,7 +38,8 @@ class CachedUrlRepositoryTest {
         return new AppConfig(
                 8080, 4, 64, "http://localhost:8080",
                 "jdbc:postgresql://localhost:5432/shortener", "postgres", "postgres", 5,
-                "127.0.0.1", 6399, 4, 3600, 60, 1000, 60
+                "127.0.0.1", 6399, 4, 3600, 60, 1000, 60,
+                "test-secret-key"
         );
     }
 

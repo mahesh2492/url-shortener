@@ -10,18 +10,27 @@ import java.sql.SQLException;
 import java.util.Optional;
 
 public class UrlRepository implements UrlStore {
+    private static final String NEXT_ID_SQL = "SELECT nextval('url_id_seq')";
+    private static final String INSERT_URL_SQL =
+            "INSERT INTO urls (id, short_code, long_url) VALUES (?, ?, ?)";
+    private static final String SELECT_LONG_URL_SQL =
+            "SELECT long_url FROM urls WHERE short_code = ?";
+
     private final HikariDataSource dataSource;
+    private final String base62SecretKey;
 
     public UrlRepository(AppConfig appConfig) {
-        HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(appConfig.dbUrl());
-        config.setUsername(appConfig.dbUser());
-        config.setPassword(appConfig.dbPassword());
-        config.setMaximumPoolSize(appConfig.dbPoolMaxSize());
-        config.setMinimumIdle(Math.min(5, appConfig.dbPoolMaxSize()));
-        config.setConnectionTimeout(3000);
-        config.addDataSourceProperty("options", "-c TimeZone=UTC");
-        this.dataSource = new HikariDataSource(config);
+        this.base62SecretKey = appConfig.base62SecretKey();
+
+        HikariConfig hikariConfig = new HikariConfig();
+        hikariConfig.setJdbcUrl(appConfig.dbUrl());
+        hikariConfig.setUsername(appConfig.dbUser());
+        hikariConfig.setPassword(appConfig.dbPassword());
+        hikariConfig.setMaximumPoolSize(appConfig.dbPoolMaxSize());
+        hikariConfig.setMinimumIdle(Math.min(5, appConfig.dbPoolMaxSize()));
+        hikariConfig.setConnectionTimeout(3000);
+        hikariConfig.addDataSourceProperty("options", "-c TimeZone=UTC");
+        this.dataSource = new HikariDataSource(hikariConfig);
     }
 
     @Override
@@ -39,7 +48,7 @@ public class UrlRepository implements UrlStore {
                 id = rs.getLong(1);
             }
 
-            String shortCode = Base62Encoder.encode(id);
+            String shortCode = Base62Encoder.encode(id, base62SecretKey);
 
             try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
                 insertStmt.setLong(1, id);
