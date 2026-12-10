@@ -1,7 +1,6 @@
 package org.urlshortener;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -18,177 +17,170 @@ import java.util.Optional;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 public class Main {
     private static final Logger log = LoggerFactory.getLogger(Main.class);
-    private static final int MAX_BODY_BYTES = 8192;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final Pattern SHORT_CODE_PATTERN = Pattern.compile("^[0-9a-zA-Z]{1,11}$");
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
+    private static final int MAX_BODY_BYTES = 8 * 1024;
 
-    record CreateUrlRequest(String longUrl) {}
-    record CreateUrlResponse(String shortCode, String shortUrl) {}
-    record ErrorResponse(String error) {}
+    private record CreateUrlRequest(String longUrl) {}
+    private record CreateUrlResponse(String shortCode, String shortUrl) {}
+    private record ErrorResponse(String error) {}
 
-    public static void main(String[] args) throws IOException {
-        System.setProperty("sun.net.httpserver.idleInterval", "120");
+    public static void main(String[] args) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
-
         AppConfig config = AppConfig.fromEnv();
-        String baseUrl = config.baseUrl().endsWith("/") ? config.baseUrl() : config.baseUrl() + "/";
-
-        UrlStore repository = new UrlRepository(config);
-        UrlStore cachedUrlRepository = new CachedUrlRepository(repository, config);
 
         ExecutorService executor = Executors.newFixedThreadPool(config.workerThreads());
-        HttpServer server = HttpServer.create(
-                new InetSocketAddress(config.serverPort()),
-                config.socketBacklog()
-        );
-        server.setExecutor(executor);
-
-        // Endpoint 0: Liveness health check -> GET /health
-        server.createContext("/health", exchange -> {
-            try {
-                if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                    sendError(exchange, 405, "Method not allowed");
-                    return;
-                }
-                sendJson(exchange, 200, "{\"status\":\"UP\"}");
-            } catch (Exception e) {
-                log.error("Unhandled error in /health handler", e);
-                sendError(exchange, 500, "Internal server error");
-            }
-        });
-
-        // Endpoint 1: Create short URL -> POST /api/v1/urls
-        server.createContext("/api/v1/urls", exchange -> {
-            try {
-                if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                    sendError(exchange, 405, "Method not allowed");
-                    return;
-                }
-
-                byte[] rawBody = readBoundedBody(exchange.getRequestBody(), MAX_BODY_BYTES);
-                if (rawBody == null) {
-                    sendError(exchange, 413, "Payload too large");
-                    return;
-                }
-
-                CreateUrlRequest request;
-                try {
-                    request = OBJECT_MAPPER.readValue(rawBody, CreateUrlRequest.class);
-                } catch (JsonProcessingException e) {
-                    sendError(exchange, 400, "Malformed JSON payload");
-                    return;
-                }
-
-                String longUrl = request != null && request.longUrl() != null ? request.longUrl().trim() : null;
-                if (!isValidHttpUrl(longUrl)) {
-                    sendError(exchange, 400, "Invalid or missing longUrl");
-                    return;
-                }
-
-                String shortCode = cachedUrlRepository.save(longUrl);
-                String json = OBJECT_MAPPER.writeValueAsString(new CreateUrlResponse(shortCode, baseUrl + shortCode));
-                sendJson(exchange, 201, json);
-            } catch (Exception e) {
-                log.error("Unhandled error creating short URL", e);
-                sendError(exchange, 500, "Internal server error");
-            }
-        });
-
-        // Endpoint 2: Redirect short URL -> GET /{shortCode}
-        server.createContext("/", exchange -> {
-            try {
-                if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                    sendError(exchange, 405, "Method not allowed");
-                    return;
-                }
-
-                String path = exchange.getRequestURI().getPath();
-                if (path == null || path.length() <= 1) {
-                    sendError(exchange, 400, "Short code required");
-                    return;
-                }
-
-                String shortCode = path.substring(1);
-                // Reject invalid shapes (/favicon.ico, probes) before touching Redis or DB
-                if (!isValidShortCode(shortCode)) {
-                    sendError(exchange, 404, "Short URL not found");
-                    return;
-                }
-
-                Optional<String> longUrl = cachedUrlRepository.findLongUrl(shortCode);
-                if (longUrl.isPresent()) {
-                    exchange.getResponseHeaders().set("Location", longUrl.get());
-                    exchange.sendResponseHeaders(302, -1);
-                    exchange.close();
-                } else {
-                    sendError(exchange, 404, "Short URL not found");
-                }
-            } catch (Exception e) {
-                log.error("Unhandled error resolving redirect", e);
-                sendError(exchange, 500, "Internal server error");
-            }
-        });
+        UrlStore repository = new CachedUrlRepository(new UrlRepository(config), config);
+        HttpServer server = startServer(config, repository, executor);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            log.info("Shutting down URL Shortener gracefully...");
-            server.stop(2);
+            log.info("Shutting down HTTP server and resource pools...");
+            server.stop(1);
             executor.shutdown();
             try {
-                if (!executor.awaitTermination(3, TimeUnit.SECONDS)) {
-                    executor.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                executor.shutdownNow();
-                Thread.currentThread().interrupt();
+                repository.close();
+            } catch (Exception e) {
+                log.warn("Error closing repository", e);
             }
-            cachedUrlRepository.close();
-            repository.close();
-            log.info("Shutdown complete.");
-        }, "shutdown-hook"));
+        }));
+
+        log.info("URL Shortener started on port {}", server.getAddress().getPort());
+    }
+
+    static HttpServer startServer(AppConfig config, UrlStore store, ExecutorService executor) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(config.serverPort()), config.socketBacklog());
+        server.setExecutor(executor);
+
+        server.createContext("/health", Main::handleHealth);
+        server.createContext("/api/v1/urls", exchange -> handleCreateUrl(exchange, config, store));
+        server.createContext("/", exchange -> handleRedirect(exchange, store));
 
         server.start();
-        log.info("URL Shortener running on {}", baseUrl);
+        return server;
+    }
+
+    private static void handleHealth(HttpExchange exchange) throws IOException {
+        try {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "Method not allowed");
+                return;
+            }
+            sendJson(exchange, 200, "{\"status\":\"UP\"}");
+        } catch (Exception e) {
+            log.error("Unexpected error in /health", e);
+            sendError(exchange, 500, "Internal server error");
+        }
+    }
+
+    private static void handleCreateUrl(HttpExchange exchange, AppConfig config, UrlStore store) throws IOException {
+        try {
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "Method not allowed");
+                return;
+            }
+
+            byte[] rawBytes;
+            try (InputStream is = exchange.getRequestBody()) {
+                rawBytes = is.readNBytes(MAX_BODY_BYTES + 1);
+            }
+            if (rawBytes.length > MAX_BODY_BYTES) {
+                sendError(exchange, 413, "Payload too large");
+                return;
+            }
+
+            CreateUrlRequest request;
+            try {
+                request = OBJECT_MAPPER.readValue(rawBytes, CreateUrlRequest.class);
+            } catch (JsonProcessingException e) {
+                sendError(exchange, 400, "Invalid JSON payload");
+                return;
+            }
+
+            if (request == null || !isValidHttpUrl(request.longUrl())) {
+                sendError(exchange, 400, "Invalid or missing longUrl (must be http/https)");
+                return;
+            }
+
+            String shortCode = store.save(request.longUrl().trim());
+            String shortUrl = config.baseUrl() + "/" + shortCode;
+            String responseJson = OBJECT_MAPPER.writeValueAsString(new CreateUrlResponse(shortCode, shortUrl));
+            sendJson(exchange, 201, responseJson);
+        } catch (Exception e) {
+            log.error("Unexpected error creating short URL", e);
+            sendError(exchange, 500, "Internal server error");
+        }
+    }
+
+    private static void handleRedirect(HttpExchange exchange, UrlStore store) throws IOException {
+        try {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "Method not allowed");
+                return;
+            }
+
+            String path = exchange.getRequestURI().getPath();
+            String shortCode = (path != null && path.startsWith("/")) ? path.substring(1) : "";
+
+            if (!isValidShortCode(shortCode)) {
+                sendError(exchange, 404, "Short URL not found");
+                return;
+            }
+
+            Optional<String> longUrlOpt = store.findLongUrl(shortCode);
+            if (longUrlOpt.isEmpty()) {
+                sendError(exchange, 404, "Short URL not found");
+                return;
+            }
+
+            exchange.getResponseHeaders().set("Location", longUrlOpt.get());
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        } catch (Exception e) {
+            log.error("Unexpected error resolving short URL", e);
+            sendError(exchange, 500, "Internal server error");
+        }
     }
 
     static boolean isValidShortCode(String shortCode) {
         return shortCode != null && SHORT_CODE_PATTERN.matcher(shortCode).matches();
     }
 
-    static boolean isValidHttpUrl(String url) {
-        if (url == null || url.isBlank() || url.length() > 2048) {
+    static boolean isValidHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
             return false;
         }
         try {
-            URI uri = URI.create(url);
+            URI uri = URI.create(rawUrl.trim());
             String scheme = uri.getScheme();
             return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    && uri.getHost() != null;
+                    && uri.getHost() != null
+                    && !uri.getHost().isBlank();
         } catch (IllegalArgumentException e) {
             return false;
         }
     }
 
-    private static byte[] readBoundedBody(InputStream is, int maxBytes) throws IOException {
-        byte[] chunk = is.readNBytes(maxBytes + 1);
-        return chunk.length > maxBytes ? null : chunk;
-    }
-
-    private static void sendError(HttpExchange exchange, int statusCode, String message) throws IOException {
-        sendJson(exchange, statusCode, OBJECT_MAPPER.writeValueAsString(new ErrorResponse(message)));
-    }
-
-    private static void sendJson(HttpExchange exchange, int statusCode, String json) throws IOException {
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+    private static void sendJson(HttpExchange exchange, int statusCode, String jsonBody) throws IOException {
+        if (exchange.getResponseCode() != -1) {
+            return;
+        }
+        byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(statusCode, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
         }
+    }
+
+    private static void sendError(HttpExchange exchange, int statusCode, String message) throws IOException {
+        if (exchange.getResponseCode() != -1) {
+            return;
+        }
+        String json = OBJECT_MAPPER.writeValueAsString(new ErrorResponse(message));
+        sendJson(exchange, statusCode, json);
     }
 }

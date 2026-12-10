@@ -10,31 +10,38 @@ public final class Base62Encoder {
     private static final int BASE = 62;
 
     // 40-bit domain (2 x 20-bit halves) -> ~1.1 trillion IDs encoded as 6-7 chars
-    private static final int SMALL_HALF_BITS = 20;
-    private static final long SMALL_HALF_MASK = (1L << SMALL_HALF_BITS) - 1L;
-    private static final long SMALL_DOMAIN_LIMIT = 1L << (SMALL_HALF_BITS * 2);
+    static final int SMALL_HALF_BITS = 20;
+    static final long SMALL_HALF_MASK = (1L << SMALL_HALF_BITS) - 1L;
+    static final long SMALL_DOMAIN_LIMIT = 1L << (SMALL_HALF_BITS * 2);
 
-    // Fallback 62-bit domain if sequence ever exceeds 1.1 trillion
+    // Fallback 62-bit domain (2 x 31-bit halves) with cycle-walking above 2^40
     private static final int LARGE_HALF_BITS = 31;
     private static final long LARGE_HALF_MASK = (1L << LARGE_HALF_BITS) - 1L;
     private static final long LARGE_FULL_MASK = (1L << (LARGE_HALF_BITS * 2)) - 1L;
 
     private static final int ROUNDS = 4;
-    private static final long[] DEFAULT_ROUND_KEYS = deriveRoundKeys(
-            System.getenv().getOrDefault("BASE62_SECRET_KEY", "dev-local-default-secret-change-in-prod")
-    );
 
     private Base62Encoder() {}
 
-    public static String encode(long id) {
-        return encode(id, DEFAULT_ROUND_KEYS);
+    public static long[] deriveRoundKeys(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("Secret key must not be null or blank");
+        }
+        try {
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            byte[] hash = sha256.digest(secret.getBytes(StandardCharsets.UTF_8));
+            ByteBuffer buf = ByteBuffer.wrap(hash);
+            long[] keys = new long[ROUNDS];
+            for (int i = 0; i < ROUNDS; i++) {
+                keys[i] = buf.getLong();
+            }
+            return keys;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
-    public static String encode(long id, String secretKey) {
-        return encode(id, deriveRoundKeys(secretKey));
-    }
-
-    static String encode(long id, long[] roundKeys) {
+    public static String encode(long id, long[] roundKeys) {
         if (id < 0) {
             throw new IllegalArgumentException("ID must be non-negative");
         }
@@ -51,8 +58,8 @@ public final class Base62Encoder {
         return sb.reverse().toString();
     }
 
-    static long scramble(long id) {
-        return scramble(id, DEFAULT_ROUND_KEYS);
+    static String encode(long id, String secretKey) {
+        return encode(id, deriveRoundKeys(secretKey));
     }
 
     static long scramble(long id, long[] roundKeys) {
@@ -60,12 +67,11 @@ public final class Base62Encoder {
             return feistel(id, SMALL_HALF_BITS, SMALL_HALF_MASK, roundKeys, true);
         }
         long highBit = id & ~LARGE_FULL_MASK;
-        long permuted = feistel(id & LARGE_FULL_MASK, LARGE_HALF_BITS, LARGE_HALF_MASK, roundKeys, true);
-        return highBit | permuted;
-    }
-
-    static long unscramble(long scrambled) {
-        return unscramble(scrambled, DEFAULT_ROUND_KEYS);
+        long v = id & LARGE_FULL_MASK;
+        do {
+            v = feistel(v, LARGE_HALF_BITS, LARGE_HALF_MASK, roundKeys, true);
+        } while (v < SMALL_DOMAIN_LIMIT);
+        return highBit | v;
     }
 
     static long unscramble(long scrambled, long[] roundKeys) {
@@ -73,23 +79,11 @@ public final class Base62Encoder {
             return feistel(scrambled, SMALL_HALF_BITS, SMALL_HALF_MASK, roundKeys, false);
         }
         long highBit = scrambled & ~LARGE_FULL_MASK;
-        long original = feistel(scrambled & LARGE_FULL_MASK, LARGE_HALF_BITS, LARGE_HALF_MASK, roundKeys, false);
-        return highBit | original;
-    }
-
-    static long[] deriveRoundKeys(String secret) {
-        try {
-            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-            byte[] hash = sha256.digest(secret.getBytes(StandardCharsets.UTF_8));
-            ByteBuffer buf = ByteBuffer.wrap(hash);
-            long[] keys = new long[ROUNDS];
-            for (int i = 0; i < ROUNDS; i++) {
-                keys[i] = buf.getLong();
-            }
-            return keys;
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        long v = scrambled & LARGE_FULL_MASK;
+        do {
+            v = feistel(v, LARGE_HALF_BITS, LARGE_HALF_MASK, roundKeys, false);
+        } while (v < SMALL_DOMAIN_LIMIT);
+        return highBit | v;
     }
 
     private static long feistel(long value, int halfBits, long halfMask, long[] roundKeys, boolean forward) {

@@ -19,7 +19,7 @@ class CachedUrlRepositoryTest {
 
         @Override
         public String save(String longUrl) {
-            String code = Base62Encoder.encode(nextId++);
+            String code = Base62Encoder.encode(nextId++, "test-secret-key");
             storage.put(code, longUrl);
             return code;
         }
@@ -60,7 +60,7 @@ class CachedUrlRepositoryTest {
         InMemoryUrlStore store = new InMemoryUrlStore();
 
         try (CachedUrlRepository repo = new CachedUrlRepository(store, testConfigWithUnreachableRedis())) {
-            String expectedNextCode = Base62Encoder.encode(100_000_000L);
+            String expectedNextCode = Base62Encoder.encode(100_000_000L, "test-secret-key");
 
             assertEquals(Optional.empty(), repo.findLongUrl(expectedNextCode));
             assertEquals(1, store.findCalls.get());

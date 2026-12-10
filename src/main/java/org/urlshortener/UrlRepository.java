@@ -18,9 +18,11 @@ public class UrlRepository implements UrlStore {
 
     private final HikariDataSource dataSource;
     private final String base62SecretKey;
+    private final long[] roundKeys;
 
     public UrlRepository(AppConfig appConfig) {
         this.base62SecretKey = appConfig.base62SecretKey();
+        this.roundKeys = Base62Encoder.deriveRoundKeys(appConfig.base62SecretKey());
 
         HikariConfig hikariConfig = new HikariConfig();
         hikariConfig.setJdbcUrl(appConfig.dbUrl());
@@ -48,7 +50,7 @@ public class UrlRepository implements UrlStore {
                 id = rs.getLong(1);
             }
 
-            String shortCode = Base62Encoder.encode(id, base62SecretKey);
+            String shortCode = Base62Encoder.encode(id, roundKeys);
 
             try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
                 insertStmt.setLong(1, id);

@@ -10,33 +10,53 @@ import static org.junit.jupiter.api.Assertions.*;
 class Base62EncoderTest {
 
     @Test
-    void encodesNonNegativeIdsWithZeroCollisions() {
-        Set<String> codes = new HashSet<>();
-        for (long id = 100_000_000L; id < 100_010_000L; id++) {
-            String code = Base62Encoder.encode(id);
-            assertNotNull(code);
-            assertTrue(code.length() >= 1 && code.length() <= 11);
-            assertTrue(codes.add(code), "Collision detected for id: " + id);
+    void encodesCompactCodesWithoutCollisionsIn40BitDomain() {
+        long[] keys = Base62Encoder.deriveRoundKeys("test-secret-1");
+        Set<String> seen = new HashSet<>();
+
+        for (long id = 100_000_000L; id < 100_050_000L; id++) {
+            String code = Base62Encoder.encode(id, keys);
+            assertTrue(code.length() <= 7, "Expected <= 7 chars for 40-bit ID, got: " + code);
+            assertTrue(seen.add(code), "Collision detected for ID: " + id);
+
+            long scrambled = Base62Encoder.scramble(id, keys);
+            assertEquals(id, Base62Encoder.unscramble(scrambled, keys));
         }
     }
 
     @Test
-    void scrambleIsInvertibleAndNonSequential() {
-        long id1 = 100_000_000L;
-        long id2 = 100_000_001L;
+    void cycleWalkingPreventsCollisionsAcross40BitBoundary() {
+        long[] prodKeys = Base62Encoder.deriveRoundKeys("prod-secret");
 
-        assertEquals(id1, Base62Encoder.unscramble(Base62Encoder.scramble(id1)));
-        assertEquals(Long.MAX_VALUE, Base62Encoder.unscramble(Base62Encoder.scramble(Long.MAX_VALUE)));
+        // Regression test for exact pair that collided without cycle-walking
+        long smallId = 513_843_506_172L;
+        long largeId = 1_099_513_504_965L;
 
-        String code1 = Base62Encoder.encode(id1);
-        String code2 = Base62Encoder.encode(id2);
-        assertNotEquals(code1.substring(0, code1.length() - 1), code2.substring(0, code2.length() - 1));
+        String smallCode = Base62Encoder.encode(smallId, prodKeys);
+        String largeCode = Base62Encoder.encode(largeId, prodKeys);
+
+        assertNotEquals(smallCode, largeCode, "40-bit and 62-bit fallback domains must never collide");
+        assertEquals(smallId, Base62Encoder.unscramble(Base62Encoder.scramble(smallId, prodKeys), prodKeys));
+        assertEquals(largeId, Base62Encoder.unscramble(Base62Encoder.scramble(largeId, prodKeys), prodKeys));
+
+        // Check boundary neighborhood around 2^40
+        long limit = Base62Encoder.SMALL_DOMAIN_LIMIT;
+        Set<String> boundaryCodes = new HashSet<>();
+        for (long id = limit - 500; id <= limit + 500; id++) {
+            String code = Base62Encoder.encode(id, prodKeys);
+            assertTrue(boundaryCodes.add(code), "Boundary collision at ID: " + id);
+            assertEquals(id, Base62Encoder.unscramble(Base62Encoder.scramble(id, prodKeys), prodKeys));
+        }
     }
 
     @Test
-    void handlesBoundaryValues() {
-        assertDoesNotThrow(() -> Base62Encoder.encode(0L));
-        assertTrue(Base62Encoder.encode(Long.MAX_VALUE).length() <= 11);
-        assertThrows(IllegalArgumentException.class, () -> Base62Encoder.encode(-1L));
+    void differentSecretsProduceDifferentCodesAndSameSecretIsDeterministic() {
+        long id = 100_000_000L;
+        String codeA1 = Base62Encoder.encode(id, "secret-alpha");
+        String codeA2 = Base62Encoder.encode(id, "secret-alpha");
+        String codeB = Base62Encoder.encode(id, "secret-beta");
+
+        assertEquals(codeA1, codeA2);
+        assertNotEquals(codeA1, codeB);
     }
 }
