@@ -37,7 +37,8 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         ┌──────────────────────────────────────────────┐
                         │  3. Persistence: UrlRepository (HikariCP)    │
                         │     • Pool size: 20 | PostgreSQL 16 (UTC)    │
-                        │     • 3-round Feistel + Base62 encoding      │
+                        │     • 4-round 40-bit Feistel + Base62 
+                                encoding (6-7 chars, env secret)      │
                         └──────────────────────────────────────────────┘
 ```
 
@@ -86,20 +87,20 @@ curl -i -X POST http://localhost:8080/api/v1/urls \
 Expected Response (201 Created):
 
 {
-  "shortCode": "124Rvhk129I",
-  "shortUrl": "http://localhost:8080/124Rvhk129I"
+  "shortCode": "6B0vK0c",
+  "shortUrl": "http://localhost:8080/6B0vK0c"
 }
 ```
 
 #### 3. Test the Redirect
 ```bash
-curl -i http://localhost:8080/124Rvhk129I
+curl -i http://localhost:8080/6B0vK0c
 ```
 
 **Expected Response** (302 Found):
 
 ```http
-HTTP/1.1 302 Temporary Redirect
+HTTP/1.1 302 Found
 Location: [https://www.google.com/search?q=system+design](https://www.google.com/search?q=system+design)
 ```
 

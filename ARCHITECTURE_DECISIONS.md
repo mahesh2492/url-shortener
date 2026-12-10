@@ -69,18 +69,20 @@ Throughput jumped **2.3x** from **3,871.43 req/s** to **9,009.34 req/s**, and me
 
 ---
 
-## ADR-004: Bijective Feistel Permutation + Base62 & Input Guards
+## ADR-004: Keyed 40-Bit Feistel Obfuscation + Base62 & Input Guards
 
 ### Context & Bottleneck
-Encoding raw sequential PostgreSQL sequence IDs (`100,000,000`, `100,000,001`, ...) directly into Base62 produces predictable, enumerable URLs (`6LAze`, `6LAzf`), exposing total link volume and allowing scrapers to iterate through every shortened URL. Additionally, unvalidated request paths like `/favicon.ico` polluted Redis with `"__NULL__"` entries.
+Encoding raw sequential PostgreSQL sequence IDs (`100,000,000`, `100,000,001`, ...) directly into Base62 produces predictable, monotonic URLs (`6LAze`, `6LAzf`), revealing total link volume and allowing trivial sequential enumeration. Conversely, permuting the full 62-bit integer space stretches small IDs into 10–11 character codes. Additionally, unvalidated request paths like `/favicon.ico` polluted Redis with `"__NULL__"` entries.
 
 ### Decision
-- Apply a **3-round invertible Feistel network** over the 62-bit ID space before Base62 encoding (`VARCHAR(11)`), paired with a regex route guard (`^[0-9a-zA-Z]{1,11}$`) and Jackson `ObjectMapper` deserialization.
+- Apply a **4-round keyed Feistel network** (round keys derived via SHA-256 from `BASE62_SECRET_KEY`) over a **40-bit domain** (`2 × 20-bit` halves, ~1.1 trillion IDs encoded as **6–7 Base62 characters**, with automatic 62-bit fallback beyond $2^{40}$), paired with a regex route guard (`^[0-9a-zA-Z]{1,11}$`) and Jackson `ObjectMapper` deserialization.
 
-### Why Feistel + Base62 Over Alternatives
+### Why Keyed 40-Bit Feistel + Base62 Over Alternatives
+- **Compact 6–7 Character Codes:** Restricting the primary permutation domain to 40 bits keeps generated URLs short (~1.1 trillion unique IDs) while preserving deterministic `O(1)` encoding.
 - **Zero Collisions Without DB Retries:** Because a Feistel network is a mathematical bijection, distinct sequence IDs are guaranteed to map to distinct scrambled integers—eliminating collision checks or retry loops on `INSERT`.
-- **Non-Sequential Output:** Consecutive sequence IDs produce completely unrelated Base62 strings while remaining `O(1)` in time and `O(1)` in memory.
+- **Configurable Non-Sequential Obfuscation:** Consecutive sequence IDs produce unrelated Base62 strings without exposing hard-coded round keys in source control, and existing links remain valid across key rotations because `short_code` is persisted in PostgreSQL.
 - **Alternatives Considered:**
+  - *62-Bit Full-Width Feistel:* Produced 10–11 character codes for small sequence values, negating URL brevity.
   - *Random `SecureRandom` / UUID substrings:* Require unique-constraint collision checks and retry loops under high write concurrency.
 
 ---
@@ -93,4 +95,4 @@ Encoding raw sequential PostgreSQL sequence IDs (`100,000,000`, `100,000,001`, .
 | **L1 Cache** | **Caffeine** | Hot-key JVM heap cache (`60s` pos / `5s` neg TTL) | Eliminates TCP network hop for viral URLs (`3.40 ms` p50) |
 | **L2 Cache** | **Redis 7 + Circuit Breaker** | Shared distributed cache (`3600s` TTL) + write-through | Survives restarts, blocks 404 floods, fast-fails during outages |
 | **DB Pool** | **HikariCP** | Bounded JDBC connection pool (`max=20`, `UTC`) | Eliminates connection handshake overhead (`61` $\rightarrow$ `4,198 req/s`) |
-| **Storage** | **PostgreSQL 16** | Durable source of truth + `url_id_seq` | ACID durability & collision-free Feistel Base62 sequence IDs |
+| **Storage** | **PostgreSQL 16** | Durable source of truth + `url_id_seq` | ACID durability & collision-free 40-bit Feistel Base62 codes |
