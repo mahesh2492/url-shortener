@@ -37,8 +37,8 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
                         ┌──────────────────────────────────────────────┐
                         │  3. Persistence: UrlRepository (HikariCP)    │
                         │     • Pool size: 20 | PostgreSQL 16 (UTC)    │
-                        │     • 4-round 40-bit Feistel + Base62 
-                                encoding (6-7 chars, env secret)      │
+                        │     • 4-round 40-bit Feistel + Base62        |
+                        |        encoding (6-7 chars, env secret)      │
                         └──────────────────────────────────────────────┘
 ```
 
