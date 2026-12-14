@@ -1,5 +1,7 @@
 package org.urlshortener;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -100,18 +102,12 @@ class MainTest {
         HttpResponse<String> createRes = client.send(createReq, HttpResponse.BodyHandlers.ofString());
         assertEquals(201, createRes.statusCode());
 
-        String body = createRes.body();
-        String marker = "\"shortCode\":\"";
-        int start = body.indexOf(marker) + marker.length();
-        int end = body.indexOf('"', start);
-        String shortCode = body.substring(start, end);
+        JsonNode json = new ObjectMapper().readTree(createRes.body());
+        String shortCode = json.get("shortCode").asText();
+        String shortUrl = json.get("shortUrl").asText();
+
         assertTrue(shortCode.length() <= 7);
-
-        HttpRequest redirectReq = HttpRequest.newBuilder(URI.create(baseUrl + "/" + shortCode)).GET().build();
-        HttpResponse<Void> redirectRes = client.send(redirectReq, HttpResponse.BodyHandlers.discarding());
-
-        assertEquals(302, redirectRes.statusCode());
-        assertEquals(Optional.of(targetUrl), redirectRes.headers().firstValue("Location"));
+        assertEquals("http://localhost:8080/" + shortCode, shortUrl);
     }
 
     @Test

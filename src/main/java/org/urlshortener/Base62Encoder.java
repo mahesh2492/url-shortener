@@ -19,6 +19,8 @@ public final class Base62Encoder {
     private static final long LARGE_HALF_MASK = (1L << LARGE_HALF_BITS) - 1L;
     private static final long LARGE_FULL_MASK = (1L << (LARGE_HALF_BITS * 2)) - 1L;
 
+    private static final long MAX_ID = 1L << (LARGE_HALF_BITS * 2); // 2^62 (~4.6 quintillion)
+
     private static final int ROUNDS = 4;
 
     private Base62Encoder() {}
@@ -42,8 +44,8 @@ public final class Base62Encoder {
     }
 
     public static String encode(long id, long[] roundKeys) {
-        if (id < 0) {
-            throw new IllegalArgumentException("ID must be non-negative");
+        if (id < 0 || id >= MAX_ID ) {
+            throw new IllegalArgumentException("ID must be in range [0, 2^62)");
         }
         long scrambled = scramble(id, roundKeys);
         if (scrambled == 0) {

@@ -39,12 +39,15 @@ public class Main {
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutting down HTTP server and resource pools...");
-            server.stop(1);
+            server.stop(2);
             executor.shutdown();
             try {
+                if (!executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    executor.shutdownNow();
+                }
                 repository.close();
             } catch (Exception e) {
-                log.warn("Error closing repository", e);
+                log.warn("Error during shutdown", e);
             }
         }));
 
@@ -106,7 +109,8 @@ public class Main {
             }
 
             String shortCode = store.save(request.longUrl().trim());
-            String shortUrl = config.baseUrl() + "/" + shortCode;
+            String cleanBaseUrl = config.baseUrl().replaceAll("/+$", "");
+            String shortUrl = cleanBaseUrl + "/" + shortCode;
             String responseJson = OBJECT_MAPPER.writeValueAsString(new CreateUrlResponse(shortCode, shortUrl));
             sendJson(exchange, 201, responseJson);
         } catch (Exception e) {
@@ -150,7 +154,7 @@ public class Main {
     }
 
     static boolean isValidHttpUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.isBlank()) {
+        if (rawUrl == null || rawUrl.isBlank() || rawUrl.trim().length() > 2048) {
             return false;
         }
         try {
