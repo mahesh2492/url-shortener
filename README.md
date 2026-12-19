@@ -6,6 +6,8 @@ A high-performance, low-latency URL shortener built in Java without heavy web fr
 
 ## Architecture
 
+![url-shortener-architecture.png](url-shortener-architecture.png)
+
 ```text
                         ┌──────────────────────────────────────────────┐
                         │           Java HTTP Server (JDK)             │
